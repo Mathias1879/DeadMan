@@ -1,3 +1,5 @@
 /.superpowers/
 *.tmp
 deadman.key
+/deadman-agent
+/deadman-sign

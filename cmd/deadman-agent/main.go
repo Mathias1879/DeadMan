@@ -23,6 +23,9 @@ func loadPub() (ed25519.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("pubkey: want %d bytes, got %d", ed25519.PublicKeySize, len(raw))
+	}
 	return ed25519.PublicKey(raw), nil
 }
 
@@ -62,6 +65,9 @@ func main() {
 	case "once":
 		d, err := agent.Tick(cfg)
 		fmt.Fprintf(os.Stderr, "decision=%s reason=%q err=%v\n", d.Action, d.Reason, err)
+		if err != nil {
+			os.Exit(1)
+		}
 	case "run":
 		agent.Run(cfg, 5*time.Minute, make(chan struct{}))
 	default:

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -19,19 +18,41 @@ type Token struct {
 	Wipe    bool
 }
 
+// jsonString properly escapes a string for JSON embedding using the standard encoder.
+func jsonString(s string) (string, error) {
+	b, err := json.Marshal(s) // produces a valid JSON string literal incl. surrounding quotes
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 // Marshal produces the canonical JSON used for signing. Key order is fixed and
 // times are RFC3339 UTC. We build it by hand because map/struct JSON ordering
 // is not guaranteed and the signature is byte-exact over this output.
 func Marshal(t Token) ([]byte, error) {
-	if strings.ContainsAny(t.Machine, `"\`) || strings.ContainsAny(t.Nonce, `"\`) {
-		return nil, errors.New("token: machine/nonce must not contain quotes or backslashes")
+	machine, err := jsonString(t.Machine)
+	if err != nil {
+		return nil, fmt.Errorf("token: invalid machine: %w", err)
+	}
+	nonce, err := jsonString(t.Nonce)
+	if err != nil {
+		return nil, fmt.Errorf("token: invalid nonce: %w", err)
+	}
+	issued, err := jsonString(t.Issued.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, fmt.Errorf("token: invalid issued: %w", err)
+	}
+	expires, err := jsonString(t.Expires.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, fmt.Errorf("token: invalid expires: %w", err)
 	}
 	s := fmt.Sprintf(
-		`{"machine":%q,"issued":%q,"expires":%q,"nonce":%q,"epoch":%d,"wipe":%t}`,
-		t.Machine,
-		t.Issued.UTC().Format(time.RFC3339),
-		t.Expires.UTC().Format(time.RFC3339),
-		t.Nonce,
+		`{"machine":%s,"issued":%s,"expires":%s,"nonce":%s,"epoch":%d,"wipe":%t}`,
+		machine,
+		issued,
+		expires,
+		nonce,
 		t.Epoch,
 		t.Wipe,
 	)
@@ -48,8 +69,13 @@ func Unmarshal(b []byte) (Token, error) {
 		Epoch   uint64 `json:"epoch"`
 		Wipe    bool   `json:"wipe"`
 	}
-	if err := strictJSON(b, &raw); err != nil {
-		return Token{}, err
+	dec := jsonDecoder(b)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return Token{}, fmt.Errorf("token: %w", err)
+	}
+	if dec.More() {
+		return Token{}, errors.New("token: trailing data after JSON")
 	}
 	iss, err := time.Parse(time.RFC3339, raw.Issued)
 	if err != nil {
@@ -67,17 +93,6 @@ func Unmarshal(b []byte) (Token, error) {
 		Epoch:   raw.Epoch,
 		Wipe:    raw.Wipe,
 	}, nil
-}
-
-// strictJSON keeps the token package free of surprises; defined here so the
-// package has no external deps. It rejects unknown fields.
-func strictJSON(b []byte, v any) error {
-	dec := jsonDecoder(b)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
-		return fmt.Errorf("token: %w", err)
-	}
-	return nil
 }
 
 // helper kept separate so imports stay obvious

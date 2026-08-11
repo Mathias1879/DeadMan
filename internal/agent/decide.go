@@ -61,6 +61,12 @@ func Decide(verified *token.Token, st State, now time.Time) Decision {
 	next := st
 	next.LastWallclock = now
 
+	// Maintain a monotonic high-water of observed wall-clock time to prevent
+	// incremental clock-rollback bypass (Fix 2).
+	if now.After(next.HighestWallclock) {
+		next.HighestWallclock = now
+	}
+
 	fire := func(reason string) Decision {
 		act := ActionFire
 		if !st.Armed {
@@ -70,12 +76,12 @@ func Decide(verified *token.Token, st State, now time.Time) Decision {
 	}
 
 	// 1. Suspicious backward clock jump — can only accelerate a wipe.
-	if !st.LastWallclock.IsZero() && now.Before(st.LastWallclock.Add(-clockBackTolerance)) {
-		return fire(fmt.Sprintf("clock moved back > %s", clockBackTolerance))
+	// Check against high-water to prevent incremental bypass (Fix 2).
+	if !st.HighestWallclock.IsZero() && now.Before(st.HighestWallclock.Add(-clockBackTolerance)) {
+		return fire(fmt.Sprintf("clock moved back > %s from high-water", clockBackTolerance))
 	}
 
 	// 2. Consider a valid token, if any survives the sanity checks.
-	accepted := false
 	if verified != nil {
 		switch {
 		case verified.Machine != st.Machine:
@@ -83,7 +89,6 @@ func Decide(verified *token.Token, st State, now time.Time) Decision {
 		case verified.Epoch < st.HighestEpoch:
 			// ignore: replayed old token
 		default:
-			accepted = true
 			if verified.Wipe {
 				return fire("poison/panic token: wipe flag set")
 			}
@@ -92,10 +97,11 @@ func Decide(verified *token.Token, st State, now time.Time) Decision {
 			}
 			if verified.Expires.After(next.HighestExpires) {
 				next.HighestExpires = verified.Expires
+				// Fix 1: Reset notify stage when token renewal advances expiry.
+				next.NotifyStage = 0
 			}
 		}
 	}
-	_ = accepted
 
 	// 3. Timing decision against the high-water expiry.
 	exp := next.HighestExpires

@@ -10,7 +10,7 @@ import (
 var base = time.Date(2026, 8, 10, 12, 0, 0, 0, time.UTC)
 
 func armed(machine string) State {
-	return State{Machine: machine, Armed: true, LastWallclock: base}
+	return State{Machine: machine, Armed: true, LastWallclock: base, HighestWallclock: base}
 }
 
 func liveTok(machine string, epoch uint64, expires time.Time) *token.Token {
@@ -120,5 +120,117 @@ func TestNotifyDoesNotRepeatSameStage(t *testing.T) {
 	d := Decide(nil, st, base)
 	if d.Action == ActionNotify {
 		t.Fatalf("stage 3 already sent; must not re-notify")
+	}
+}
+
+// Fix 1: Notify stage reset on token renewal
+func TestNotifyStageResetOnRenewal(t *testing.T) {
+	st := armed("arcadia")
+	st.HighestExpires = base.Add(1 * time.Hour) // stage 3
+	st.NotifyStage = 3
+	// Accept a renewal token with a later expiry
+	tok := liveTok("arcadia", 5, base.Add(24*time.Hour))
+	d := Decide(tok, st, base)
+	if d.NewState.NotifyStage != 0 {
+		t.Fatalf("renewal should reset NotifyStage; got %d", d.NewState.NotifyStage)
+	}
+	// Verify that a subsequent countdown can produce stage 1 again
+	st2 := d.NewState
+	st2.HighestExpires = base.Add(5 * time.Hour) // 5h remaining -> stage 1
+	d2 := Decide(nil, st2, base)
+	if d2.Action != ActionNotify || d2.NotifyStage != 1 {
+		t.Fatalf("after reset, stage 1 should fire; got action=%v stage=%d", d2.Action, d2.NotifyStage)
+	}
+}
+
+// Fix 2: Incremental clock-rollback bypass prevention
+func TestIncrementalClockRollbackBypassClosed(t *testing.T) {
+	st := armed("arcadia")
+	// Set expiry in the future so expiry checks don't interfere
+	st.HighestExpires = base.Add(48 * time.Hour)
+	// Simulate three successive ticks stepping back ~30-40 minutes each,
+	// accumulating to > 1h from the high-water (base). Without high-water
+	// wallclock tracking, incremental steps under 1h each would never fire.
+	now1 := base.Add(-30 * time.Minute)
+	d1 := Decide(nil, st, now1)
+	if d1.Action != ActionSleep {
+		t.Fatalf("tick 1 (back 30m within tolerance): should sleep, got %v", d1.Action)
+	}
+	st1 := d1.NewState
+
+	now2 := base.Add(-60 * time.Minute) // at 1h boundary, still tolerated
+	d2 := Decide(nil, st1, now2)
+	if d2.Action != ActionSleep {
+		t.Fatalf("tick 2 (back 60m at tolerance boundary): should sleep, got %v", d2.Action)
+	}
+	st2 := d2.NewState
+
+	now3 := base.Add(-90 * time.Minute) // > 1h back from high-water
+	d3 := Decide(nil, st2, now3)
+	if d3.Action != ActionFire {
+		t.Fatalf("tick 3 (back 90m > 1h from high-water): should fire, got %v (%s)", d3.Action, d3.Reason)
+	}
+}
+
+// Fix 3: Wipe token for different machine → must NOT fire (ignored as mismatch)
+func TestWipeFlagDifferentMachineMismatchIgnored(t *testing.T) {
+	st := armed("arcadia")
+	st.HighestExpires = base.Add(48 * time.Hour) // live expiry
+	tok := liveTok("salty-wench", 9, base.Add(24*time.Hour))
+	tok.Wipe = true
+	d := Decide(tok, st, base)
+	if d.Action == ActionFire {
+		t.Fatalf("wipe token for different machine must be ignored; got %v", d.Action)
+	}
+	if d.Action != ActionSleep {
+		t.Fatalf("expected Sleep with live expiry, got %v", d.Action)
+	}
+}
+
+// Fix 3: Zero high-water expiry + nil token on fresh armed state → ActionSleep
+func TestFreshArmedNoTokenNoFire(t *testing.T) {
+	st := armed("arcadia")
+	// HighestExpires is zero (fresh state, no token ever received)
+	d := Decide(nil, st, base)
+	if d.Action != ActionSleep {
+		t.Fatalf("fresh armed with no expiry must sleep, got %v (%s)", d.Action, d.Reason)
+	}
+}
+
+// Fix 3: Exact-equality expiry: now == HighestExpires → fire
+func TestExactEqualityExpiryFires(t *testing.T) {
+	st := armed("arcadia")
+	expiry := base.Add(1 * time.Hour)
+	st.HighestExpires = expiry
+	d := Decide(nil, st, expiry)
+	if d.Action != ActionFire {
+		t.Fatalf("now == expiry should fire, got %v (%s)", d.Action, d.Reason)
+	}
+}
+
+// Fix 3: epoch == HighestEpoch → accepted (not replay)
+func TestEpochEqualityAccepted(t *testing.T) {
+	st := armed("arcadia")
+	st.HighestEpoch = 47
+	st.HighestExpires = base.Add(10 * time.Hour) // live
+	tok := liveTok("arcadia", 47, base.Add(20*time.Hour)) // same epoch, later expiry
+	d := Decide(tok, st, base)
+	if d.Action != ActionSleep {
+		t.Fatalf("same-epoch token should be accepted; got %v", d.Action)
+	}
+	if d.NewState.HighestExpires != base.Add(20*time.Hour) {
+		t.Fatalf("same-epoch token should advance expiry; got %v", d.NewState.HighestExpires)
+	}
+}
+
+// Boundary test: exactly 1h clock back (at tolerance edge) → tolerated
+func TestClockBackExactly1hTolerated(t *testing.T) {
+	st := armed("arcadia")
+	st.HighestExpires = base.Add(10 * time.Hour)
+	// now is exactly 1h before high-water
+	now := base.Add(-1 * time.Hour)
+	d := Decide(liveTok("arcadia", 1, base.Add(10*time.Hour)), st, now)
+	if d.Action == ActionFire {
+		t.Fatalf("clock-back of exactly 1h should be tolerated (boundary); got Fire (%s)", d.Reason)
 	}
 }

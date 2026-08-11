@@ -13,12 +13,13 @@ import (
 // State is the agent's persisted memory. It is the anti-replay and anti-clock
 // -tampering high-water mark, and it records whether this machine is armed.
 type State struct {
-	Machine        string    `json:"machine"`
-	Armed          bool      `json:"armed"`
-	HighestEpoch   uint64    `json:"highest_epoch"`
-	HighestExpires time.Time `json:"highest_expires"`
-	LastWallclock  time.Time `json:"last_wallclock"`
-	NotifyStage    int       `json:"notify_stage"`
+	Machine           string    `json:"machine"`
+	Armed             bool      `json:"armed"`
+	HighestEpoch      uint64    `json:"highest_epoch"`
+	HighestExpires    time.Time `json:"highest_expires"`
+	LastWallclock     time.Time `json:"last_wallclock"`
+	HighestWallclock  time.Time `json:"highest_wallclock"`
+	NotifyStage       int       `json:"notify_stage"`
 }
 
 // LoadState reads state from path. A missing file is not an error: it yields a

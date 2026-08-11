@@ -201,6 +201,108 @@ func TestTickFreshDisarmApplies(t *testing.T) {
 	}
 }
 
+// TestTickDisarmedExpiredLogsOnly pins the single most important safety
+// property at the integration level: a DISARMED machine whose high-water
+// expiry has already passed, with no live token to revive it, must never
+// call Exec.Fire(). It must downgrade to ActionLogOnly instead.
+func TestTickDisarmedExpiredLogsOnly(t *testing.T) {
+	dir := t.TempDir()
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	statePath := filepath.Join(dir, "state.json")
+	tokPath := filepath.Join(dir, "token.json") // deliberately not created — no token file
+
+	must(t, SaveState(statePath, State{
+		Machine:        "arcadia",
+		Armed:          false,
+		HighestEpoch:   5,
+		HighestExpires: base.Add(-time.Minute),
+		LastWallclock:  base,
+	}))
+
+	ex := &markerExec{}
+	now := base
+	cfg := Config{PubKey: pub, StatePath: statePath, TokenPath: tokPath,
+		Exec: ex, Notifier: notify.NewLogNotifier(&bytes.Buffer{}), Now: func() time.Time { return now }}
+
+	d, err := Tick(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != ActionLogOnly {
+		t.Fatalf("expected ActionLogOnly for disarmed+expired, got %v", d.Action)
+	}
+	if ex.fired {
+		t.Fatal("SAFETY VIOLATION: Exec.Fire() was called on a DISARMED machine")
+	}
+	st, _ := LoadState(statePath)
+	if st.Armed {
+		t.Fatal("expected machine to remain disarmed")
+	}
+}
+
+// TestTickTamperedTokenTreatedAsNoToken verifies a token signed by a key
+// other than cfg.PubKey (i.e. tampered or forged) fails verification and is
+// treated as if no token were present at all — it must not be able to keep
+// an armed, expired machine alive.
+func TestTickTamperedTokenTreatedAsNoToken(t *testing.T) {
+	dir := t.TempDir()
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)       // the key cfg trusts
+	_, otherPriv, _ := ed25519.GenerateKey(rand.Reader) // NOT cfg's key
+	statePath := filepath.Join(dir, "state.json")
+	tokPath := filepath.Join(dir, "token.json")
+
+	must(t, SaveState(statePath, State{
+		Machine:        "arcadia",
+		Armed:          true,
+		HighestEpoch:   1,
+		HighestExpires: base.Add(-time.Minute),
+		LastWallclock:  base,
+	}))
+
+	now := base
+	// Signed with a different key than cfg.PubKey trusts — Verify must fail.
+	writeToken(t, tokPath, otherPriv, token.Token{Machine: "arcadia", Issued: now,
+		Expires: now.Add(24 * time.Hour), Nonce: "n", Epoch: 99})
+
+	ex := &markerExec{}
+	cfg := Config{PubKey: pub, StatePath: statePath, TokenPath: tokPath,
+		Exec: ex, Notifier: notify.NewLogNotifier(&bytes.Buffer{}), Now: func() time.Time { return now }}
+
+	d, err := Tick(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != ActionFire || !ex.fired {
+		t.Fatalf("expected fire (tampered token ignored, high-water expired), got %v fired=%v", d.Action, ex.fired)
+	}
+}
+
+// TestTickReadErrorSurfaced verifies Tick surfaces genuine token-read errors
+// (anything other than fs.ErrNotExist) rather than silently swallowing them.
+// A directory at TokenPath makes os.ReadFile return a non-ErrNotExist error
+// on every platform this project targets (darwin/linux/windows).
+func TestTickReadErrorSurfaced(t *testing.T) {
+	dir := t.TempDir()
+	pub, _, _ := ed25519.GenerateKey(rand.Reader)
+	statePath := filepath.Join(dir, "state.json")
+	tokPath := filepath.Join(dir, "token.json")
+
+	must(t, SaveState(statePath, State{Machine: "arcadia", Armed: false, LastWallclock: base}))
+	if err := os.MkdirAll(tokPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ex := &markerExec{}
+	now := base
+	cfg := Config{PubKey: pub, StatePath: statePath, TokenPath: tokPath,
+		Exec: ex, Notifier: notify.NewLogNotifier(&bytes.Buffer{}), Now: func() time.Time { return now }}
+
+	_, err := Tick(cfg)
+	if err == nil {
+		t.Fatal("expected Tick to surface a non-ErrNotExist read error for a directory at TokenPath, got nil")
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

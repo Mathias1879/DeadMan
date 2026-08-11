@@ -50,7 +50,7 @@ func runSign(keyPath string, tok token.Token) ([]byte, error) {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: deadman-sign [keygen|sign] ...")
+		fmt.Fprintln(os.Stderr, "usage: deadman-sign [keygen|sign|arm|disarm] ...")
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -87,6 +87,29 @@ func main() {
 		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "sign:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(env)
+	case "arm", "disarm":
+		fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+		key := fs.String("key", "deadman.key", "private key path")
+		machine := fs.String("machine", "", "target machine id")
+		epoch := fs.Uint64("epoch", 0, "monotonic epoch")
+		_ = fs.Parse(os.Args[2:])
+		if *machine == "" {
+			fmt.Fprintln(os.Stderr, os.Args[1]+": -machine required")
+			os.Exit(2)
+		}
+		now := time.Now().UTC()
+		env, err := runSign(*key, token.Token{
+			Machine: *machine,
+			Issued:  now,
+			Expires: now.Add(time.Minute),
+			Nonce:   os.Args[1] + ":" + fmt.Sprintf("%d", now.UnixNano()),
+			Epoch:   *epoch,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, os.Args[1]+":", err)
 			os.Exit(1)
 		}
 		os.Stdout.Write(env)

@@ -58,6 +58,25 @@ func Tick(cfg Config) (Decision, error) {
 	// flip the machine's armed state at will.
 	if verified != nil && now.Before(verified.Expires) && verified.Epoch > st.HighestEpoch {
 		if cmdSt, isCmd := ApplyCommand(verified, st); isCmd {
+			// Spec non-negotiable #3: refuse to ARM a machine we cannot
+			// cryptographically erase. Only the false->true ARM transition is
+			// gated here; disarm must remain unconditional.
+			if cmdSt.Armed && !st.Armed {
+				if perr := cfg.Exec.PreflightEncrypted(); perr != nil {
+					refused := st
+					refused.Armed = false                 // stay disarmed
+					refused.HighestEpoch = verified.Epoch // still consume epoch (anti-replay)
+					refused.LastWallclock = now
+					if now.After(refused.HighestWallclock) {
+						refused.HighestWallclock = now
+					}
+					if err := SaveState(cfg.StatePath, refused); err != nil {
+						return Decision{}, err
+					}
+					_ = cfg.Notifier.Notify(0, "arm refused: disk not cryptographically erasable: "+perr.Error())
+					return Decision{Action: ActionSleep, Reason: "arm refused: " + perr.Error(), NewState: refused}, nil
+				}
+			}
 			cmdSt.HighestEpoch = verified.Epoch // consume the epoch: single-use, anti-replay
 			cmdSt.LastWallclock = now
 			if now.After(cmdSt.HighestWallclock) {

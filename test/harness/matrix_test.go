@@ -18,7 +18,7 @@ import (
 	"github.com/mathias1879/deadman/internal/token"
 )
 
-// fireCount runs a full lifecycle against the stub executor and returns whether
+// runLifecycle runs a full lifecycle against the stub executor and returns whether
 // the marker fired. clockAt supplies the agent's notion of "now" per tick.
 func runLifecycle(t *testing.T, setup func(dir string, priv ed25519.PrivateKey, statePath, tokPath string), clocks []time.Time) bool {
 	t.Helper()

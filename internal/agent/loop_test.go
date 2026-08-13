@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,6 +19,14 @@ type markerExec struct{ fired bool }
 
 func (m *markerExec) PreflightEncrypted() error { return nil }
 func (m *markerExec) Fire() error               { m.fired = true; return nil }
+
+// preflightFailExec simulates an executor whose disk cannot be
+// cryptographically erased (spec non-negotiable #3): PreflightEncrypted
+// always fails, and Fire must never be called as a result of arming.
+type preflightFailExec struct{ fired bool }
+
+func (p *preflightFailExec) PreflightEncrypted() error { return errors.New("not encrypted") }
+func (p *preflightFailExec) Fire() error               { p.fired = true; return nil }
 
 func writeToken(t *testing.T, path string, priv ed25519.PrivateKey, tok token.Token) {
 	t.Helper()
@@ -300,6 +309,48 @@ func TestTickReadErrorSurfaced(t *testing.T) {
 	_, err := Tick(cfg)
 	if err == nil {
 		t.Fatal("expected Tick to surface a non-ErrNotExist read error for a directory at TokenPath, got nil")
+	}
+}
+
+// TestTickArmRefusedWhenPreflightFails verifies spec non-negotiable #3: the
+// agent must refuse to transition a machine from disarmed to armed when
+// Exec.PreflightEncrypted() fails (disk cannot be cryptographically erased).
+// The machine must stay disarmed, the token's epoch must still be consumed
+// (anti-replay), and Fire must never be called.
+func TestTickArmRefusedWhenPreflightFails(t *testing.T) {
+	dir := t.TempDir()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	statePath := filepath.Join(dir, "state.json")
+	tokPath := filepath.Join(dir, "token.json")
+	must(t, SaveState(statePath, State{Machine: "arcadia", Armed: false, LastWallclock: base}))
+
+	now := base
+	writeToken(t, tokPath, priv, token.Token{Machine: "arcadia", Issued: now,
+		Expires: now.Add(time.Minute), Nonce: "arm:1", Epoch: 10})
+
+	ex := &preflightFailExec{}
+	cfg := Config{PubKey: pub, StatePath: statePath, TokenPath: tokPath,
+		Exec: ex, Notifier: notify.NewLogNotifier(&bytes.Buffer{}), Now: func() time.Time { return now }}
+
+	d, err := Tick(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Action != ActionSleep {
+		t.Fatalf("expected ActionSleep on arm refusal, got %v", d.Action)
+	}
+	if ex.fired {
+		t.Fatal("SAFETY VIOLATION: Exec.Fire() was called when arm was refused")
+	}
+	st, loadErr := LoadState(statePath)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if st.Armed {
+		t.Fatal("expected machine to remain disarmed when PreflightEncrypted fails")
+	}
+	if st.HighestEpoch != 10 {
+		t.Fatalf("expected HighestEpoch=10 (epoch consumed for anti-replay) even on refusal, got %d", st.HighestEpoch)
 	}
 }
 

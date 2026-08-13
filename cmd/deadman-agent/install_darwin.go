@@ -16,7 +16,11 @@ const launchdPlistPath = "/Library/LaunchDaemons/com.mathias1879.deadman.plist"
 // installLaunchd writes the LaunchDaemon plist for the agent binary and loads
 // it via launchctl so it starts at boot (and immediately, via RunAtLoad).
 func installLaunchd() {
-	plist := service.LaunchdPlist(os.Args[0])
+	bin, err := os.Executable()
+	if err != nil {
+		bin = os.Args[0]
+	}
+	plist := service.LaunchdPlist(bin)
 	if err := os.WriteFile(launchdPlistPath, []byte(plist), 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, "install: write plist:", err)
 		os.Exit(1)
@@ -26,5 +30,5 @@ func installLaunchd() {
 		fmt.Fprintf(os.Stderr, "install: launchctl load failed: %v\n%s\n", err, out)
 		os.Exit(1)
 	}
-	fmt.Printf("installed: %s loaded via launchctl (%s)\n", launchdPlistPath, os.Args[0])
+	fmt.Printf("installed: %s loaded via launchctl (%s)\n", launchdPlistPath, bin)
 }

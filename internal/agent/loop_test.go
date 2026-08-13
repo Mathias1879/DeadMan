@@ -354,6 +354,72 @@ func TestTickArmRefusedWhenPreflightFails(t *testing.T) {
 	}
 }
 
+// TestTickBootstrapsMachineIdentity verifies FIX 1: a fresh install (state
+// with Machine == "") bootstraps st.Machine from cfg.Machine on the very
+// first Tick, so a legitimate arm token for that machine is no longer
+// silently ignored by a "arcadia" != "" mismatch.
+func TestTickBootstrapsMachineIdentity(t *testing.T) {
+	dir := t.TempDir()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	statePath := filepath.Join(dir, "state.json")
+	tokPath := filepath.Join(dir, "token.json")
+	// Fresh state: no file on disk at all == zero-value State{} (Machine "").
+
+	now := base
+	writeToken(t, tokPath, priv, token.Token{Machine: "arcadia", Issued: now,
+		Expires: now.Add(time.Minute), Nonce: "arm:1", Epoch: 1})
+
+	ex := &markerExec{}
+	cfg := Config{PubKey: pub, StatePath: statePath, TokenPath: tokPath, Machine: "arcadia",
+		Exec: ex, Notifier: notify.NewLogNotifier(&bytes.Buffer{}), Now: func() time.Time { return now }}
+
+	if _, err := Tick(cfg); err != nil {
+		t.Fatal(err)
+	}
+	st, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Machine != "arcadia" {
+		t.Fatalf("expected bootstrapped Machine=arcadia, got %q", st.Machine)
+	}
+	if !st.Armed {
+		t.Fatal("expected Armed=true after arm token applied post-bootstrap")
+	}
+}
+
+// TestTickMismatchedArmCommandErrors verifies FIX 1: a fresh, well-formed arm
+// (or disarm) token whose Machine does not match this machine's identity
+// must fail LOUDLY — Tick returns a non-nil error — instead of silently
+// no-op'ing. State must not be armed as a result.
+func TestTickMismatchedArmCommandErrors(t *testing.T) {
+	dir := t.TempDir()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	statePath := filepath.Join(dir, "state.json")
+	tokPath := filepath.Join(dir, "token.json")
+	must(t, SaveState(statePath, State{Machine: "arcadia", Armed: false, LastWallclock: base}))
+
+	now := base
+	writeToken(t, tokPath, priv, token.Token{Machine: "salty-wench", Issued: now,
+		Expires: now.Add(time.Minute), Nonce: "arm:1", Epoch: 1})
+
+	ex := &markerExec{}
+	cfg := Config{PubKey: pub, StatePath: statePath, TokenPath: tokPath, Machine: "arcadia",
+		Exec: ex, Notifier: notify.NewLogNotifier(&bytes.Buffer{}), Now: func() time.Time { return now }}
+
+	_, err := Tick(cfg)
+	if err == nil {
+		t.Fatal("expected Tick to return a non-nil error for a mismatched-machine arm token")
+	}
+	st, loadErr := LoadState(statePath)
+	if loadErr != nil {
+		t.Fatal(loadErr)
+	}
+	if st.Armed {
+		t.Fatal("state must remain Armed=false when a mismatched-machine arm token errors out")
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {

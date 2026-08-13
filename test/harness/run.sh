@@ -16,7 +16,7 @@ sudo cp "$WORK/deadman.pub" "$BASE/deadman.pub"
 
 # arm the machine (epoch 1), then issue a 1-minute stay-alive (epoch 2)
 "$WORK/deadman-sign" arm  -key "$WORK/deadman.key" -machine vm -epoch 1 | sudo tee "$BASE/token.json" >/dev/null
-sudo GOOS_OVERRIDE=stub "$WORK/deadman-agent" once
+sudo GOOS_OVERRIDE=stub DEADMAN_MACHINE=vm "$WORK/deadman-agent" once
 
 # Fail-loud guard: sudo's default env_reset strips exported vars, so unless we
 # explicitly pass GOOS_OVERRIDE=stub through to every sudo invocation of the
@@ -32,7 +32,7 @@ if [ -f "$BASE/token.json.FIRED" ]; then
 fi
 
 "$WORK/deadman-sign" sign -key "$WORK/deadman.key" -machine vm -epoch 2 -ttl 1m | sudo tee "$BASE/token.json" >/dev/null
-sudo GOOS_OVERRIDE=stub "$WORK/deadman-agent" once   # should sleep (token live)
+sudo GOOS_OVERRIDE=stub DEADMAN_MACHINE=vm "$WORK/deadman-agent" once   # should sleep (token live)
 
 # Second guard: the live-token tick above must not have fired either. If the
 # marker exists here, the real executor is running instead of the stub —
@@ -44,6 +44,6 @@ if [ -f "$BASE/token.json.FIRED" ]; then
 fi
 
 echo "waiting for token to expire..."; sleep 65
-sudo GOOS_OVERRIDE=stub "$WORK/deadman-agent" once   # should FIRE (stub writes marker)
+sudo GOOS_OVERRIDE=stub DEADMAN_MACHINE=vm "$WORK/deadman-agent" once   # should FIRE (stub writes marker)
 
 if [ -f "$BASE/token.json.FIRED" ]; then echo "GATE PASS: stub fired"; else echo "GATE FAIL"; exit 1; fi

@@ -4,8 +4,10 @@ package agent
 import (
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mathias1879/deadman/internal/executor"
@@ -17,6 +19,7 @@ type Config struct {
 	PubKey    ed25519.PublicKey
 	StatePath string
 	TokenPath string
+	Machine   string
 	Exec      executor.Executor
 	Notifier  notify.Notifier
 	Now       func() time.Time
@@ -38,6 +41,15 @@ func Tick(cfg Config) (Decision, error) {
 		return Decision{}, err
 	}
 
+	// Bootstrap machine identity: a fresh install has st.Machine == "" and
+	// would otherwise silently mismatch every control token forever (an arm
+	// for "arcadia" hits "arcadia" != "" and is ignored with no error). Stamp
+	// the configured identity onto the loaded state before any comparison or
+	// SaveState below, so every downstream persist carries it.
+	if st.Machine == "" && cfg.Machine != "" {
+		st.Machine = cfg.Machine
+	}
+
 	var verified *token.Token
 	if raw, rerr := os.ReadFile(cfg.TokenPath); rerr == nil {
 		if tok, verr := token.Verify(raw, cfg.PubKey); verr == nil {
@@ -57,6 +69,16 @@ func Tick(cfg Config) (Decision, error) {
 	// this guard, a captured arm/disarm token could be replayed forever to
 	// flip the machine's armed state at will.
 	if verified != nil && now.Before(verified.Expires) && verified.Epoch > st.HighestEpoch {
+		isCmdNonce := strings.HasPrefix(verified.Nonce, "arm:") || strings.HasPrefix(verified.Nonce, "disarm:")
+		if isCmdNonce && verified.Machine != st.Machine {
+			// A fresh, well-formed control token that names the wrong machine
+			// must fail LOUDLY rather than being silently swallowed as a
+			// mismatch — otherwise an operator believes they've armed a
+			// machine that never received the command. Non-command tokens
+			// (stay-alives) for another machine remain a silent ignore,
+			// handled later by Decide.
+			return Decision{}, fmt.Errorf("control token for machine %q but this machine is %q", verified.Machine, st.Machine)
+		}
 		if cmdSt, isCmd := ApplyCommand(verified, st); isCmd {
 			// Spec non-negotiable #3: refuse to ARM a machine we cannot
 			// cryptographically erase. Only the false->true ARM transition is

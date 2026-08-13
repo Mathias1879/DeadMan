@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/mathias1879/deadman/internal/token"
@@ -30,7 +31,7 @@ func loadPriv(keyPath string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	seed, err := base64.StdEncoding.DecodeString(string(b))
+	seed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(b)))
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +105,7 @@ func main() {
 		env, err := runSign(*key, token.Token{
 			Machine: *machine,
 			Issued:  now,
-			Expires: now.Add(time.Minute),
+			Expires: now.Add(30 * time.Minute),
 			Nonce:   os.Args[1] + ":" + fmt.Sprintf("%d", now.UnixNano()),
 			Epoch:   *epoch,
 		})

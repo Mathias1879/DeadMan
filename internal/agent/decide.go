@@ -85,13 +85,19 @@ func Decide(verified *token.Token, st State, now time.Time) Decision {
 	if verified != nil {
 		switch {
 		case verified.Machine != st.Machine:
-			// ignore: token for another host
+			// ignore: token for another host — machine-scoping is enforced
+			// first, before wipe or epoch are ever consulted, so a wipe token
+			// minted for a different machine can never fire this one.
+		case verified.Wipe:
+			// A panic/wipe token must fire regardless of epoch — checked
+			// BEFORE the replay guard below. A replayed wipe token just does
+			// what a wipe token does (fires); there is no added risk from
+			// letting it through, and a panic token must never be silently
+			// swallowed by the anti-replay check meant for stay-alives.
+			return fire("poison/panic token: wipe flag set")
 		case verified.Epoch < st.HighestEpoch:
-			// ignore: replayed old token
+			// ignore: replayed old (non-wipe) token
 		default:
-			if verified.Wipe {
-				return fire("poison/panic token: wipe flag set")
-			}
 			if verified.Epoch > next.HighestEpoch {
 				next.HighestEpoch = verified.Epoch
 			}

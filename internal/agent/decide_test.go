@@ -223,6 +223,22 @@ func TestEpochEqualityAccepted(t *testing.T) {
 	}
 }
 
+// Fix 3 (this wave): a panic/wipe token must fire even when its epoch is far
+// below the state's HighestEpoch. Before the reorder, the epoch-replay check
+// ran before the Wipe check, so a low-epoch panic token was silently ignored
+// as a "replay" — exactly the scenario a panic button must never hit.
+func TestWipeTokenFiresDespiteLowEpoch(t *testing.T) {
+	st := armed("arcadia")
+	st.HighestEpoch = 47
+	st.HighestExpires = base.Add(48 * time.Hour) // far future, plenty of life left
+	tok := liveTok("arcadia", 1, base.Add(24*time.Hour))
+	tok.Wipe = true
+	d := Decide(tok, st, base)
+	if d.Action != ActionFire {
+		t.Fatalf("low-epoch wipe token must fire; got %v (%s)", d.Action, d.Reason)
+	}
+}
+
 // Boundary test: exactly 1h clock back (at tolerance edge) → tolerated
 func TestClockBackExactly1hTolerated(t *testing.T) {
 	st := armed("arcadia")
